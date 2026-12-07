@@ -31,6 +31,7 @@ struct ServerState {
     config_dirty: AtomicBool,
     latest_pose_seq: AtomicU32,
     imu_packets_rx: AtomicU64,
+    video_frames_tx: AtomicU64,
     idr_requested: AtomicBool,
     target_bitrate_kbps: AtomicU32,
     max_cli_bitrate_kbps: u32,
@@ -96,6 +97,7 @@ fn main() {
         config_dirty: AtomicBool::new(false),
         latest_pose_seq: AtomicU32::new(0),
         imu_packets_rx: AtomicU64::new(0),
+        video_frames_tx: AtomicU64::new(0),
         idr_requested: AtomicBool::new(false),
         target_bitrate_kbps: AtomicU32::new(bitrate_kbps),
         max_cli_bitrate_kbps: bitrate_kbps,
@@ -167,29 +169,40 @@ fn main() {
                 PacketType::ClientConfig => {
                     if let Ok(cfg) = ClientConfigPacket::decode(&buf[..len]) {
                         if cfg.width >= 64 && cfg.height >= 64 && cfg.refresh_hz >= 30 && cfg.video_port > 0 {
-                            last_seq_seen = None;
                             let video_addr = SocketAddr::new(src.ip(), cfg.video_port);
                             let min_br = 2_000.min(rx_state.max_cli_bitrate_kbps);
                             let effective_bitrate = cfg
                                 .target_bitrate_kbps
                                 .clamp(min_br, rx_state.max_cli_bitrate_kbps);
-                            println!(
-                                "Phone connected: {video_addr} | {}x{} @ {}Hz | IPD {:.1}mm | {:?} | {} kbps",
-                                cfg.width, cfg.height, cfg.refresh_hz, cfg.ipd_mm, cfg.codec, effective_bitrate
-                            );
-                            rx_ipc.update_client_config(
-                                cfg.width as u32,
-                                cfg.height as u32,
-                                cfg.refresh_hz as f32,
-                                cfg.ipd_mm / 1000.0,
-                                true,
-                            );
-                            *rx_state.client_config.lock().unwrap() = cfg;
-                            rx_state
-                                .target_bitrate_kbps
-                                .store(effective_bitrate, Ordering::Release);
-                            *rx_state.client_video_addr.lock().unwrap() = Some(video_addr);
-                            rx_state.config_dirty.store(true, Ordering::Release);
+
+                            let mut prev_addr_guard = rx_state.client_video_addr.lock().unwrap();
+                            let mut prev_cfg_guard = rx_state.client_config.lock().unwrap();
+                            let changed = prev_addr_guard.as_ref() != Some(&video_addr)
+                                || prev_cfg_guard.width != cfg.width
+                                || prev_cfg_guard.height != cfg.height
+                                || prev_cfg_guard.refresh_hz != cfg.refresh_hz
+                                || prev_cfg_guard.codec != cfg.codec;
+
+                            if changed {
+                                last_seq_seen = None;
+                                println!(
+                                    "Phone connected: {video_addr} | {}x{} @ {}Hz | IPD {:.1}mm | {:?} | {} kbps",
+                                    cfg.width, cfg.height, cfg.refresh_hz, cfg.ipd_mm, cfg.codec, effective_bitrate
+                                );
+                                rx_ipc.update_client_config(
+                                    cfg.width as u32,
+                                    cfg.height as u32,
+                                    cfg.refresh_hz as f32,
+                                    cfg.ipd_mm / 1000.0,
+                                    true,
+                                );
+                                *prev_cfg_guard = cfg;
+                                rx_state
+                                    .target_bitrate_kbps
+                                    .store(effective_bitrate, Ordering::Release);
+                                *prev_addr_guard = Some(video_addr);
+                                rx_state.config_dirty.store(true, Ordering::Release);
+                            }
                         }
                     }
                 }
@@ -214,15 +227,19 @@ fn main() {
     let stat_running = Arc::clone(&running);
     std::thread::spawn(move || {
         let mut last_imu = 0u64;
+        let mut last_vid = 0u64;
         while stat_running.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_secs(2));
             let cur_imu = stat_state.imu_packets_rx.load(Ordering::Relaxed);
+            let cur_vid = stat_state.video_frames_tx.load(Ordering::Relaxed);
             let imu_hz = (cur_imu - last_imu) / 2;
+            let vid_fps = (cur_vid - last_vid) / 2;
             last_imu = cur_imu;
+            last_vid = cur_vid;
             let connected = stat_state.client_video_addr.lock().unwrap().is_some();
             if connected {
                 println!(
-                    "[Stats] IMU: {imu_hz} Hz | Bitrate: {} Mbps",
+                    "[Stats] IMU: {imu_hz} Hz | Video: {vid_fps} fps | Bitrate: {} Mbps",
                     stat_state.target_bitrate_kbps.load(Ordering::Relaxed) / 1000
                 );
             }
@@ -230,6 +247,7 @@ fn main() {
     });
 
     let video_sock = UdpSocket::bind("0.0.0.0:0").expect("Failed to bind video sender socket");
+    let mut frame_id = 1u32;
 
     while running.load(Ordering::Acquire) {
         let target_addr = *state.client_video_addr.lock().unwrap();
@@ -256,7 +274,6 @@ fn main() {
                 let stdout = pipeline.encoder.stdout.take().expect("ffmpeg stdout piped");
                 let mut reader = BufReader::new(stdout);
                 let mut splitter = AnnexBAuSplitter::new(active_encoder.is_hevc());
-                let mut frame_id = 1u32;
 
                 while let Ok(Some(au)) = splitter.read_next_au(&mut reader) {
                     if state.config_dirty.load(Ordering::Acquire) {
@@ -285,10 +302,19 @@ fn main() {
                     };
 
                     let ts_ns = start_instant.elapsed().as_nanos() as u64;
+                    let mut pkt_idx = 0u32;
                     chunk_video_frame(frame_id, flags, pose_seq, ts_ns, &au, |pkt| {
                         let _ = video_sock.send_to(pkt, dst);
+                        pkt_idx += 1;
+                        if pkt_idx % 8 == 0 {
+                            let spin_until = Instant::now() + Duration::from_micros(30);
+                            while Instant::now() < spin_until {
+                                std::hint::spin_loop();
+                            }
+                        }
                     });
-                    frame_id = frame_id.wrapping_add(1);
+                    frame_id = frame_id.wrapping_add(1).max(1);
+                    state.video_frames_tx.fetch_add(1, Ordering::Relaxed);
                 }
                 pipeline.kill();
                 std::thread::sleep(Duration::from_millis(250));
