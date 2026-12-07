@@ -92,7 +92,7 @@ final class VideoDecoder {
             guard let base = rawBuf.baseAddress else { return -1 }
             return CMBlockBufferReplaceDataBytes(
                 with: base,
-                destinationBuffer: bb,
+                blockBuffer: bb,
                 offsetIntoDestination: 0,
                 dataLength: count
             )
