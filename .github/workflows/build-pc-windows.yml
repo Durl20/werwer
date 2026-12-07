@@ -1,0 +1,44 @@
+name: Build PC Driver and Streamer
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'pc-driver/**'
+      - 'pc-streamer/**'
+      - '.github/workflows/build-pc-windows.yml'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clone OpenVR SDK
+        run: git clone --depth 1 https://github.com/ValveSoftware/openvr.git openvr-sdk
+
+      - name: Build driver_phonevr.dll (CMake + MSVC)
+        run: |
+          cmake -B pc-driver/build -S pc-driver -A x64 -DOPENVR_SDK_DIR="$PWD/openvr-sdk"
+          cmake --build pc-driver/build --config Release
+
+      - name: Build phonevr-server.exe (Rust)
+        working-directory: pc-streamer
+        run: cargo build --release
+
+      - name: Package PhoneVR-PC-Win64
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/phonevr/bin/win64 | Out-Null
+          Copy-Item -Recurse -Force pc-driver/resources/phonevr/* dist/phonevr/
+          Copy-Item -Force pc-driver/resources/phonevr/bin/win64/phonevr-capture.exe dist/
+          Remove-Item -Force -ErrorAction SilentlyContinue dist/phonevr/bin/win64/phonevr-capture.exe
+          Copy-Item -Force pc-streamer/target/release/phonevr-server.exe dist/
+          Copy-Item -Force install_driver.ps1 dist/
+
+      - name: Upload PhoneVR-PC-Win64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoneVR-PC-Win64
+          path: dist/

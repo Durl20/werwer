@@ -1,0 +1,9 @@
+{
+    "alwaysEnabled": true,
+    "name": "phonevr",
+    "directory": "",
+    "resourceOnly": false,
+    "hmd_presence": [
+        "*.*"
+    ]
+}

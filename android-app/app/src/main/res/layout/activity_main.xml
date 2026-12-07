@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#101218"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="24dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="PhoneVR"
+        android:textColor="#FFFFFF"
+        android:textSize="28sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="18dp"
+        android:text="Low-Latency SteamVR Headset Client"
+        android:textColor="#9AA4B2"
+        android:textSize="14sp" />
+
+    <EditText
+        android:id="@+id/inputHost"
+        android:layout_width="340dp"
+        android:layout_height="wrap_content"
+        android:hint="PC IP (or 127.0.0.1 for USB ADB)"
+        android:inputType="text"
+        android:text="192.168.1.100"
+        android:textColor="#FFFFFF"
+        android:textColorHint="#6B7280" />
+
+    <LinearLayout
+        android:layout_width="340dp"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal">
+
+        <CheckBox
+            android:id="@+id/checkHevc"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:checked="true"
+            android:text="HEVC (H.265)"
+            android:textColor="#E5E7EB" />
+
+        <CheckBox
+            android:id="@+id/check120Hz"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:checked="false"
+            android:text="120 Hz"
+            android:textColor="#E5E7EB" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/btnConnect"
+        android:layout_width="340dp"
+        android:layout_height="52dp"
+        android:layout_marginTop="16dp"
+        android:text="Enter VR Mode"
+        android:textAllCaps="false"
+        android:textSize="16sp" />
+</LinearLayout>

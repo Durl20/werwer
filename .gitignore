@@ -1,0 +1,9 @@
+pc-streamer/target/
+pc-driver/build/
+android-app/.gradle/
+android-app/app/build/
+ios-app/build/
+ios-app/*.xcodeproj/
+ios-app/Payload/
+ios-app/*.ipa
+*.zip
