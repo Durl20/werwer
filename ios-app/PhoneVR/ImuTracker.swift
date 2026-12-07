@@ -189,7 +189,9 @@ final class ImuTracker: NSObject, ARSessionDelegate {
             hasOriginPos = true
         }
         let delta = p - originPos
-        latestPos = Self.rotateYaw(delta, yawOffset: -yawOffsetRad)
+        let rotated = Self.rotateYaw(delta, yawOffset: -yawOffsetRad)
+        // Smooth ARKit 6DoF position to eliminate camera micro-jitter
+        latestPos = latestPos * 0.72 + rotated * 0.28
         lock.unlock()
     }
 

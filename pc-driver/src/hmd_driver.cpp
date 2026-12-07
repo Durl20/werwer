@@ -303,11 +303,14 @@ vr::DriverPose_t PhoneVrHmdDriver::GetPose() {
     }
 
     if (pose_ok && std::isfinite(wx) && std::isfinite(wy) && std::isfinite(wz)) {
-        pose.vecAngularVelocity[0] = wx;
-        pose.vecAngularVelocity[1] = wy;
-        pose.vecAngularVelocity[2] = wz;
+        const float w_norm = std::sqrt(wx * wx + wy * wy + wz * wz);
+        if (w_norm > 0.04f) {
+            pose.vecAngularVelocity[0] = wx * 0.5;
+            pose.vecAngularVelocity[1] = wy * 0.5;
+            pose.vecAngularVelocity[2] = wz * 0.5;
+        }
     }
-    pose.poseTimeOffset = -0.010;
+    pose.poseTimeOffset = -0.004;
     return pose;
 }
 

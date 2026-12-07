@@ -94,8 +94,8 @@ struct VrMetalView: UIViewRepresentable {
             )
             tracker.start()
             tracker.sendClientConfig(
-                width: 2880,
-                height: 1440,
+                width: 1920,
+                height: 960,
                 refreshHz: UInt16(refreshHz),
                 hevc: useHevc
             )
@@ -250,9 +250,8 @@ struct VrMetalView: UIViewRepresentable {
                   let drawable = view.currentDrawable,
                   let rpd = view.currentRenderPassDescriptor else { return }
 
-            let frameQuat = imuTracker?.poseForSeq(poseSeq) ?? SIMD4<Float>(0, 0, 0, 1)
-            let nowQuat = imuTracker?.currentQuat() ?? SIMD4<Float>(0, 0, 0, 1)
-            let atw = computeDeltaShift(from: frameQuat, to: nowQuat)
+            // Disable post-distortion UV ATW when poseSeq lags encode pipeline to prevent asymmetric edge shake
+            let atw = SIMD2<Float>(0, 0)
 
             rpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
             rpd.colorAttachments[0].loadAction = .clear
