@@ -94,8 +94,8 @@ struct VrMetalView: UIViewRepresentable {
             )
             tracker.start()
             tracker.sendClientConfig(
-                width: 1920,
-                height: 960,
+                width: 2560,
+                height: 1280,
                 refreshHz: UInt16(refreshHz),
                 hevc: useHevc
             )

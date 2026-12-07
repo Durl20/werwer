@@ -1,8 +1,8 @@
 {
     "driver_phonevr": {
         "enable": true,
-        "renderWidth": 1920,
-        "renderHeight": 960,
+        "renderWidth": 2560,
+        "renderHeight": 1280,
         "refreshRate": 60.0,
         "ipdMeters": 0.063,
         "secondsFromVsyncToPhotons": 0.016

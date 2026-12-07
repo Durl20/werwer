@@ -448,7 +448,8 @@ fn main() {
                                 if let Some(ref mut s) = *usb_guard {
                                     let ok = s.write_all(&total_pkt_len.to_le_bytes()).is_ok()
                                         && s.write_all(&hdr_buf).is_ok()
-                                        && s.write_all(&au).is_ok();
+                                        && s.write_all(&au).is_ok()
+                                        && s.flush().is_ok();
                                     if !ok {
                                         *usb_guard = None;
                                         let mut tr = state.client_transport.lock().unwrap();
