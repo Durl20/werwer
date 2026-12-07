@@ -107,6 +107,14 @@ enum PhoneVRProtocol {
         }
     }
 
+    static func decodeU32LE(_ data: Data, offset: Int = 0) -> UInt32? {
+        guard data.count >= offset + 4 else { return nil }
+        return data.withUnsafeBytes { raw -> UInt32 in
+            let p = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+            return readU32LE(p, offset)
+        }
+    }
+
     private static func appendLE<T: FixedWidthInteger>(_ data: inout Data, _ value: T) {
         var le = value.littleEndian
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }

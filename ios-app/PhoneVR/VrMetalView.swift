@@ -190,9 +190,11 @@ struct VrMetalView: UIViewRepresentable {
                             }
                             return
                         }
-                        let pktLen = Int(lenData.withUnsafeBytes {
-                            UInt32($0[0]) | (UInt32($0[1]) << 8) | (UInt32($0[2]) << 16) | (UInt32($0[3]) << 24)
-                        })
+                        guard let lenU32 = PhoneVRProtocol.decodeU32LE(lenData) else {
+                            conn.cancel()
+                            return
+                        }
+                        let pktLen = Int(lenU32)
                         guard pktLen >= PhoneVRProtocol.videoChunkHeaderSize, pktLen <= 4 * 1024 * 1024 else {
                             self.imuTracker?.attachUsbConnection(nil)
                             conn.cancel()
@@ -204,12 +206,9 @@ struct VrMetalView: UIViewRepresentable {
                                 conn.cancel()
                                 return
                             }
-                            let hdr = pktData.withUnsafeBytes { raw -> UInt32 in
-                                let b = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
-                                return UInt32(b[14]) | (UInt32(b[15]) << 8) | (UInt32(b[16]) << 16) | (UInt32(b[17]) << 24)
-                            }
+                            let poseSeq = PhoneVRProtocol.decodeU32LE(pktData, offset: 14) ?? 0
                             let au = Data(pktData.dropFirst(PhoneVRProtocol.videoChunkHeaderSize))
-                            self.decoder?.submitAnnexBFrame(au, poseSeq: hdr)
+                            self.decoder?.submitAnnexBFrame(au, poseSeq: poseSeq)
                             readNextFrame()
                         }
                     }
