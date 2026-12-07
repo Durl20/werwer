@@ -4,9 +4,11 @@ enum PhoneVRProtocol {
     static let magic: [UInt8] = [0x50, 0x56, 0x52, 0x31] // "PVR1"
     static let defaultVideoPort: UInt16 = 9943
     static let defaultControlPort: UInt16 = 9944
+    static let defaultUsbPort: UInt16 = 9945
 
     static let pktImuPose: UInt8 = 0x01
     static let pktClientConfig: UInt8 = 0x02
+    static let pktPose6Dof: UInt8 = 0x05
     static let pktVideoChunk: UInt8 = 0x10
 
     static let flagIdr: UInt8 = 0x01
@@ -28,11 +30,12 @@ enum PhoneVRProtocol {
         timestampNs: UInt64,
         quat: SIMD4<Float>,
         angVel: SIMD3<Float>,
-        accel: SIMD3<Float>
+        accel: SIMD3<Float>,
+        is6Dof: Bool = false
     ) -> Data {
         var data = Data(capacity: 57)
         data.append(contentsOf: magic)
-        data.append(pktImuPose)
+        data.append(is6Dof ? pktPose6Dof : pktImuPose)
         appendLE(&data, seq)
         appendLE(&data, timestampNs)
         appendLE(&data, quat.x.bitPattern)

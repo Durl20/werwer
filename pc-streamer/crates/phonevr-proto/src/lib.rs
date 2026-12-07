@@ -20,6 +20,7 @@ pub enum PacketType {
     ClientConfig = 0x02,
     TimingFeedback = 0x03,
     RequestIdr = 0x04,
+    Pose6Dof = 0x05,
     VideoChunk = 0x10,
     ServerAck = 0x11,
 }
@@ -33,6 +34,7 @@ impl TryFrom<u8> for PacketType {
             0x02 => Ok(Self::ClientConfig),
             0x03 => Ok(Self::TimingFeedback),
             0x04 => Ok(Self::RequestIdr),
+            0x05 => Ok(Self::Pose6Dof),
             0x10 => Ok(Self::VideoChunk),
             0x11 => Ok(Self::ServerAck),
             _ => Err(ProtoError::UnknownPacketType(value)),
@@ -115,7 +117,7 @@ impl ImuPosePacket {
         if data[0..4] != MAGIC {
             return Err(ProtoError::BadMagic);
         }
-        if data[4] != PacketType::ImuPose as u8 {
+        if data[4] != PacketType::ImuPose as u8 && data[4] != PacketType::Pose6Dof as u8 {
             return Err(ProtoError::UnknownPacketType(data[4]));
         }
         let seq = u32::from_le_bytes(data[5..9].try_into().unwrap());

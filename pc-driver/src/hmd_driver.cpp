@@ -259,6 +259,7 @@ vr::DriverPose_t PhoneVrHmdDriver::GetPose() {
 
     float qx = 0.0f, qy = 0.0f, qz = 0.0f, qw = 1.0f;
     float wx = 0.0f, wy = 0.0f, wz = 0.0f;
+    float px = 0.0f, py = 0.0f, pz = 0.0f;
 
     bool pose_ok = false;
     if (ipc_) {
@@ -275,6 +276,9 @@ vr::DriverPose_t PhoneVrHmdDriver::GetPose() {
             wx = ipc_->angular_vel[0];
             wy = ipc_->angular_vel[1];
             wz = ipc_->angular_vel[2];
+            px = ipc_->linear_accel[0];
+            py = ipc_->linear_accel[1];
+            pz = ipc_->linear_accel[2];
             std::atomic_thread_fence(std::memory_order_acquire);
             uint64_t seq_after = ipc_->pose_seq.load(std::memory_order_acquire);
             if (seq_before == seq_after) {
@@ -282,6 +286,12 @@ vr::DriverPose_t PhoneVrHmdDriver::GetPose() {
                 break;
             }
         }
+    }
+
+    if (pose_ok && std::isfinite(px) && std::isfinite(py) && std::isfinite(pz)) {
+        pose.vecPosition[0] = px;
+        pose.vecPosition[1] = 1.65 + py;
+        pose.vecPosition[2] = pz;
     }
 
     const float norm = pose_ok ? std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw) : 0.0f;

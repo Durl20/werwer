@@ -1,14 +1,27 @@
+import ARKit
 import CoreMotion
 import Foundation
 import Network
 import simd
 
-final class ImuTracker {
+final class ImuTracker: NSObject, ARSessionDelegate {
     private let motionManager = CMMotionManager()
     private let queue = OperationQueue()
     private let netQueue = DispatchQueue(label: "com.phonevr.imu.net", qos: .userInteractive)
     private var connection: NWConnection?
     private var isReady = false
+
+    // Optional USB TCP connection (over usbmuxd port 9945)
+    private var usbConnection: NWConnection?
+    private var useUsbOnly: Bool
+
+    // Optional ARKit 6DoF positional tracking (rear camera + IMU)
+    private var arSession: ARSession?
+    private let use6Dof: Bool
+    private var hasOriginPos = false
+    private var originPos = SIMD3<Float>(0, 0, 0)
+    private var rawArPos = SIMD3<Float>(0, 0, 0)
+    private var latestPos = SIMD3<Float>(0, 0, 0)
 
     private var seq: UInt32 = 1
     private let lock = NSLock()
@@ -24,12 +37,16 @@ final class ImuTracker {
 
     private var pendingConfig: Data?
 
-    init(host: String, port: UInt16) {
+    init(host: String, port: UInt16, useUsbOnly: Bool, use6Dof: Bool) {
+        self.useUsbOnly = useUsbOnly
+        self.use6Dof = use6Dof
+        super.init()
+
         queue.name = "com.phonevr.imu"
         queue.qualityOfService = .userInteractive
         queue.maxConcurrentOperationCount = 1
 
-        if let nwPort = NWEndpoint.Port(rawValue: port) {
+        if !useUsbOnly, let nwPort = NWEndpoint.Port(rawValue: port) {
             let params = NWParameters.udp
             params.serviceClass = .interactiveVideo
             let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
@@ -59,6 +76,16 @@ final class ImuTracker {
         }
     }
 
+    func attachUsbConnection(_ conn: NWConnection?) {
+        lock.lock()
+        usbConnection = conn
+        let cfg = pendingConfig
+        lock.unlock()
+        if let conn, let cfg {
+            sendTcpFramed(conn, payload: cfg)
+        }
+    }
+
     func sendClientConfig(width: UInt16, height: UInt16, refreshHz: UInt16, hevc: Bool) {
         let pkt = PhoneVRProtocol.encodeClientConfig(
             width: width,
@@ -66,40 +93,47 @@ final class ImuTracker {
             refreshHz: refreshHz,
             ipdMm: 63.0,
             hevc: hevc,
-            bitrateKbps: 20_000,
+            bitrateKbps: 25_000,
             videoPort: PhoneVRProtocol.defaultVideoPort
         )
         lock.lock()
         pendingConfig = pkt
         let ready = isReady
         let conn = connection
+        let usb = usbConnection
         lock.unlock()
-        if ready {
+        if let usb {
+            sendTcpFramed(usb, payload: pkt)
+        } else if ready {
             conn?.send(content: pkt, completion: .idempotent)
         }
     }
 
     func start() {
+        if use6Dof && ARWorldTrackingConfiguration.isSupported {
+            let session = ARSession()
+            session.delegate = self
+            let config = ARWorldTrackingConfiguration()
+            config.worldAlignment = .gravity
+            config.isAutoFocusEnabled = false
+            session.run(config, options: [.resetTracking, .removeExistingAnchors])
+            arSession = session
+        }
+
         guard motionManager.isDeviceMotionAvailable else { return }
         motionManager.deviceMotionUpdateInterval = 1.0 / 120.0
         motionManager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: queue) { [weak self] motion, _ in
             guard let self, let motion else { return }
             let q = motion.attitude.quaternion
 
-            // Transform CoreMotion Z-up world + LandscapeRight phone into OpenVR Y-up (+X right, +Y up, -Z forward):
-            // q_openvr = q_world_from_ref * q_cm * q_dev_from_head
-            // where q_world_from_ref = Rx(-90 deg) and q_dev_from_head = Rz(-90 deg)
             let s = Float(0.70710678118)
             let qWorldFromRef = SIMD4<Float>(-s, 0, 0, s)
             let qDevFromHead = SIMD4<Float>(0, 0, -s, s)
             let qCm = SIMD4<Float>(Float(q.x), Float(q.y), Float(q.z), Float(q.w))
             let raw = Self.quatNormalize(Self.quatMul(Self.quatMul(qWorldFromRef, qCm), qDevFromHead))
 
-            // LandscapeRight body-frame angular velocity & linear acceleration
             let rr = motion.rotationRate
             let angVel = SIMD3<Float>(Float(-rr.y), Float(rr.x), Float(rr.z))
-            let ua = motion.userAcceleration
-            let accel = SIMD3<Float>(Float(-ua.y), Float(ua.x), Float(ua.z)) * 9.81
 
             self.lock.lock()
             self.rawQuat = raw
@@ -116,15 +150,14 @@ final class ImuTracker {
             let idx = Int(curSeq) & (self.ringSize - 1)
             self.seqRing[idx] = curSeq
             self.poseRing[idx] = quat
+            let pos = self.latestPos
+            let has6Dof = self.hasOriginPos
             let ready = self.isReady
             let conn = self.connection
+            let usb = self.usbConnection
             let cfg = (curSeq % 100 == 0) ? self.pendingConfig : nil
             self.lock.unlock()
 
-            guard ready, let conn else { return }
-            if let cfg {
-                conn.send(content: cfg, completion: .idempotent)
-            }
             let tsNs = motion.timestamp.isFinite && motion.timestamp >= 0
                 ? UInt64(motion.timestamp * 1_000_000_000.0) : 0
             let pkt = PhoneVRProtocol.encodeImuPose(
@@ -132,20 +165,47 @@ final class ImuTracker {
                 timestampNs: tsNs,
                 quat: quat,
                 angVel: angVel,
-                accel: accel
+                accel: pos,
+                is6Dof: has6Dof
             )
-            conn.send(content: pkt, completion: .idempotent)
+
+            if let usb {
+                if let cfg { self.sendTcpFramed(usb, payload: cfg) }
+                self.sendTcpFramed(usb, payload: pkt)
+            } else if ready, let conn {
+                if let cfg { conn.send(content: cfg, completion: .idempotent) }
+                conn.send(content: pkt, completion: .idempotent)
+            }
         }
     }
 
+    func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        let t = frame.camera.transform.columns.3
+        let p = SIMD3<Float>(t.x, t.y, t.z)
+        lock.lock()
+        rawArPos = p
+        if !hasOriginPos {
+            originPos = p
+            hasOriginPos = true
+        }
+        let delta = p - originPos
+        latestPos = Self.rotateYaw(delta, yawOffset: -yawOffsetRad)
+        lock.unlock()
+    }
+
     func stop() {
+        arSession?.pause()
+        arSession = nil
         motionManager.stopDeviceMotionUpdates()
         lock.lock()
         isReady = false
         let conn = connection
         connection = nil
+        let usb = usbConnection
+        usbConnection = nil
         lock.unlock()
         conn?.cancel()
+        usb?.cancel()
     }
 
     func recenter() {
@@ -154,6 +214,10 @@ final class ImuTracker {
             yawOffsetRad = Self.extractYaw(rawQuat)
             hasInitialYaw = true
             latestQuat = Self.quatNormalize(Self.applyYawOffset(rawQuat, yawOffset: -yawOffsetRad))
+        }
+        if hasOriginPos {
+            originPos = rawArPos
+            latestPos = SIMD3<Float>(0, 0, 0)
         }
         lock.unlock()
     }
@@ -174,8 +238,21 @@ final class ImuTracker {
         return seqRing[idx] == targetSeq ? poseRing[idx] : latestQuat
     }
 
+    private func sendTcpFramed(_ conn: NWConnection, payload: Data) {
+        var framed = Data(capacity: 4 + payload.count)
+        var lenLE = UInt32(payload.count).littleEndian
+        withUnsafeBytes(of: &lenLE) { framed.append(contentsOf: $0) }
+        framed.append(payload)
+        conn.send(content: framed, completion: .idempotent)
+    }
+
+    private static func rotateYaw(_ v: SIMD3<Float>, yawOffset: Float) -> SIMD3<Float> {
+        let c = cos(yawOffset)
+        let s = sin(yawOffset)
+        return SIMD3<Float>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c)
+    }
+
     private static func extractYaw(_ q: SIMD4<Float>) -> Float {
-        // Forward (-Z) rotated by q projected onto XZ plane
         let fx = -2.0 * (q.x * q.z + q.w * q.y)
         let fz = -(1.0 - 2.0 * (q.x * q.x + q.y * q.y))
         return atan2(-fx, -fz)

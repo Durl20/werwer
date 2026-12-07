@@ -24,6 +24,8 @@
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>PhoneVR needs local network access to stream low-latency SteamVR video and IMU data.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>PhoneVR uses the rear camera with ARKit for 6DoF positional head tracking (leaning, crouching).</string>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UIRequiresFullScreen</key>

@@ -14,9 +14,11 @@ struct VrMetalView: UIViewRepresentable {
     let host: String
     let useHevc: Bool
     let refreshHz: Int
+    let useUsbOnly: Bool
+    let use6Dof: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(host: host, useHevc: useHevc, refreshHz: refreshHz)
+        Coordinator(host: host, useHevc: useHevc, refreshHz: refreshHz, useUsbOnly: useUsbOnly, use6Dof: use6Dof)
     }
 
     func makeUIView(context: Context) -> MTKView {
@@ -44,6 +46,8 @@ struct VrMetalView: UIViewRepresentable {
         private let host: String
         private let useHevc: Bool
         private let refreshHz: Int
+        private let useUsbOnly: Bool
+        private let use6Dof: Bool
 
         private var commandQueue: MTLCommandQueue?
         private var pipelineState: MTLRenderPipelineState?
@@ -51,18 +55,21 @@ struct VrMetalView: UIViewRepresentable {
 
         private var imuTracker: ImuTracker?
         private var decoder: VideoDecoder?
-        private var listener: NWListener?
+        private var udpListener: NWListener?
+        private var usbListener: NWListener?
         private var activeConnections: [NWConnection] = []
-        private let netQueue = DispatchQueue(label: "com.phonevr.udp.rx", qos: .userInteractive)
+        private let netQueue = DispatchQueue(label: "com.phonevr.rx", qos: .userInteractive)
 
         private let pbLock = NSLock()
         private var latestPixelBuffer: CVPixelBuffer?
         private var latestPoseSeq: UInt32 = 0
 
-        init(host: String, useHevc: Bool, refreshHz: Int) {
+        init(host: String, useHevc: Bool, refreshHz: Int, useUsbOnly: Bool, use6Dof: Bool) {
             self.host = host
             self.useHevc = useHevc
             self.refreshHz = refreshHz
+            self.useUsbOnly = useUsbOnly
+            self.use6Dof = use6Dof
         }
 
         func setup(device: MTLDevice) {
@@ -79,7 +86,12 @@ struct VrMetalView: UIViewRepresentable {
                 pipelineState = try? device.makeRenderPipelineState(descriptor: desc)
             }
 
-            let tracker = ImuTracker(host: host, port: PhoneVRProtocol.defaultControlPort)
+            let tracker = ImuTracker(
+                host: host,
+                port: PhoneVRProtocol.defaultControlPort,
+                useUsbOnly: useUsbOnly,
+                use6Dof: use6Dof
+            )
             tracker.start()
             tracker.sendClientConfig(
                 width: 2880,
@@ -97,17 +109,20 @@ struct VrMetalView: UIViewRepresentable {
                 self.pbLock.unlock()
             }
 
-            startUdpVideoReceiver()
+            if !useUsbOnly {
+                startUdpVideoReceiver()
+            }
+            startUsbTcpReceiver()
         }
 
         private func startUdpVideoReceiver() {
             guard let port = NWEndpoint.Port(rawValue: PhoneVRProtocol.defaultVideoPort) else { return }
             let params = NWParameters.udp
             params.serviceClass = .interactiveVideo
-            listener = try? NWListener(using: params, on: port)
+            udpListener = try? NWListener(using: params, on: port)
             let reassembler = FrameReassembler()
 
-            listener?.newConnectionHandler = { [weak self] conn in
+            udpListener?.newConnectionHandler = { [weak self] conn in
                 guard let self else {
                     conn.cancel()
                     return
@@ -134,7 +149,74 @@ struct VrMetalView: UIViewRepresentable {
                 }
                 receiveNext()
             }
-            listener?.start(queue: netQueue)
+            udpListener?.start(queue: netQueue)
+        }
+
+        private func startUsbTcpReceiver() {
+            guard let port = NWEndpoint.Port(rawValue: PhoneVRProtocol.defaultUsbPort) else { return }
+            let tcpOpts = NWProtocolTCP.Options()
+            tcpOpts.noDelay = true
+            let params = NWParameters(tls: nil, tcp: tcpOpts)
+            usbListener = try? NWListener(using: params, on: port)
+
+            usbListener?.newConnectionHandler = { [weak self] conn in
+                guard let self else {
+                    conn.cancel()
+                    return
+                }
+                self.activeConnections.append(conn)
+                conn.start(queue: self.netQueue)
+                self.imuTracker?.attachUsbConnection(conn)
+
+                func readExact(_ length: Int, completion: @escaping (Data?) -> Void) {
+                    conn.receive(minimumIncompleteLength: length, maximumLength: length) { data, _, isComplete, error in
+                        if let data, data.count == length, error == nil {
+                            completion(data)
+                        } else if isComplete || error != nil {
+                            completion(nil)
+                        } else {
+                            completion(nil)
+                        }
+                    }
+                }
+
+                func readNextFrame() {
+                    readExact(4) { [weak self] lenData in
+                        guard let self, let lenData else {
+                            self?.imuTracker?.attachUsbConnection(nil)
+                            conn.cancel()
+                            self?.netQueue.async {
+                                self?.activeConnections.removeAll { $0 === conn }
+                            }
+                            return
+                        }
+                        let pktLen = Int(lenData.withUnsafeBytes {
+                            UInt32($0[0]) | (UInt32($0[1]) << 8) | (UInt32($0[2]) << 16) | (UInt32($0[3]) << 24)
+                        })
+                        guard pktLen >= PhoneVRProtocol.videoChunkHeaderSize, pktLen <= 4 * 1024 * 1024 else {
+                            self.imuTracker?.attachUsbConnection(nil)
+                            conn.cancel()
+                            return
+                        }
+                        readExact(pktLen) { [weak self] pktData in
+                            guard let self, let pktData else {
+                                self?.imuTracker?.attachUsbConnection(nil)
+                                conn.cancel()
+                                return
+                            }
+                            let hdr = pktData.withUnsafeBytes { raw -> UInt32 in
+                                let b = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                                return UInt32(b[14]) | (UInt32(b[15]) << 8) | (UInt32(b[16]) << 16) | (UInt32(b[17]) << 24)
+                            }
+                            let au = Data(pktData.dropFirst(PhoneVRProtocol.videoChunkHeaderSize))
+                            self.decoder?.submitAnnexBFrame(au, poseSeq: hdr)
+                            readNextFrame()
+                        }
+                    }
+                }
+                readNextFrame()
+            }
+            usbListener?.start(queue: netQueue)
         }
 
         @objc func handleDoubleTap() {
@@ -208,7 +290,6 @@ struct VrMetalView: UIViewRepresentable {
             let ix = -qFrom.x, iy = -qFrom.y, iz = -qFrom.z, iw = qFrom.w
             let dx = iw * qTo.x + ix * qTo.w + iy * qTo.z - iz * qTo.y
             let dy = iw * qTo.y - ix * qTo.z + iy * qTo.w + iz * qTo.x
-            // v=0 at top, v=1 at bottom: looking up (dx > 0) shifts sampled v downward (negative)
             return SIMD2<Float>(
                 max(-0.08, min(0.08, -dy * 0.45)),
                 max(-0.08, min(0.08, -dx * 0.45))
@@ -217,7 +298,8 @@ struct VrMetalView: UIViewRepresentable {
 
         deinit {
             imuTracker?.stop()
-            listener?.cancel()
+            udpListener?.cancel()
+            usbListener?.cancel()
             for conn in activeConnections {
                 conn.cancel()
             }
